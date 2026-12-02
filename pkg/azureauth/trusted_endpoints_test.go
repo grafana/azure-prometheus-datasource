@@ -2,17 +2,18 @@ package azureauth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
+	"github.com/grafana/azure-prometheus-datasource/pkg/featureflags"
 	"github.com/grafana/grafana-azure-sdk-go/v2/azsettings"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	sdkhttpclient "github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/config"
-	"github.com/grafana/grafana-plugin-sdk-go/experimental/featuretoggles"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,19 +51,19 @@ func TestGetTrustedEndpoints(t *testing.T) {
 		assert.Nil(t, endpoints)
 	})
 
-	t.Run("should not enforce trusted endpoints when the feature toggle is enabled", func(t *testing.T) {
-		endpoints, err := getTrustedEndpoints(withFeatureToggles("someOtherToggle,"+disableTrustedEndpointsFeatureToggle), publicResourceId)
+	t.Run("should not enforce trusted endpoints when the feature flag is enabled", func(t *testing.T) {
+		endpoints, err := getTrustedEndpoints(withDisableTrustedEndpointsFlag(t, true), publicResourceId)
 		require.NoError(t, err)
 		assert.Nil(t, endpoints)
 	})
 
-	t.Run("should enforce trusted endpoints when other feature toggles are enabled", func(t *testing.T) {
-		endpoints, err := getTrustedEndpoints(withFeatureToggles("someOtherToggle"), publicResourceId)
+	t.Run("should enforce trusted endpoints when the feature flag is disabled", func(t *testing.T) {
+		endpoints, err := getTrustedEndpoints(withDisableTrustedEndpointsFlag(t, false), publicResourceId)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"https://*.prometheus.monitor.azure.com"}, endpoints)
 	})
 
-	t.Run("should let an explicit setting override the feature toggle", func(t *testing.T) {
+	t.Run("should let an explicit setting override the feature flag", func(t *testing.T) {
 		tests := []struct {
 			name     string
 			value    string
@@ -76,7 +77,7 @@ func TestGetTrustedEndpoints(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Setenv(enforceTrustedEndpointsEnv, tt.value)
 
-				endpoints, err := getTrustedEndpoints(withFeatureToggles(disableTrustedEndpointsFeatureToggle), publicResourceId)
+				endpoints, err := getTrustedEndpoints(withDisableTrustedEndpointsFlag(t, true), publicResourceId)
 				require.NoError(t, err)
 				assert.Equal(t, tt.expected, endpoints)
 			})
@@ -251,16 +252,34 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 		assert.ErrorContains(t, err, "invalid trusted endpoints configuration")
 	})
 
-	t.Run("should not check the endpoint when the feature toggle is enabled", func(t *testing.T) {
+	t.Run("should not check the endpoint when the feature flag is enabled", func(t *testing.T) {
 		reset()
 
-		err := send(t, withFeatureToggles(disableTrustedEndpointsFeatureToggle))
+		err := send(t, withDisableTrustedEndpointsFlag(t, true))
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "is not allowed by the datasource")
 	})
 }
 
-func withFeatureToggles(toggles string) context.Context {
-	cfg := config.NewGrafanaCfg(map[string]string{featuretoggles.EnabledFeatures: toggles})
-	return config.WithGrafanaConfig(context.Background(), cfg)
+// withDisableTrustedEndpointsFlag returns a request context whose host advertises an OFREP
+// endpoint that evaluates the disable-trusted-endpoints flag to the given value.
+func withDisableTrustedEndpointsFlag(t *testing.T, enabled bool) context.Context {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"key":     featureflags.DisableTrustedEndpoints,
+			"value":   enabled,
+			"reason":  "STATIC",
+			"variant": "default",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := config.NewGrafanaCfg(map[string]string{
+		config.OpenFeatureProviderURL:  srv.URL,
+		config.OpenFeatureProviderType: "ofrep",
+	})
+	ctx := config.WithGrafanaConfig(context.Background(), cfg)
+	return backend.WithPluginContext(ctx, backend.PluginContext{Namespace: "stacks-1"})
 }
