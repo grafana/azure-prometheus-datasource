@@ -206,7 +206,7 @@ For additional security, the plugin enforces a list of trusted endpoints against
 The trusted endpoints are the Azure Monitor workspace endpoints of the configured Azure cloud, for example `https://*.prometheus.monitor.azure.com` in Azure Public cloud and `https://*.prometheus.monitor.azure.us` in Azure US Government. A request to an endpoint that isn't trusted fails with the error `request to endpoint '...' is not allowed by the datasource`.
 
 {{< admonition type="caution" >}}
-Trusted endpoint enforcement is **enabled by default**. Earlier versions didn't verify the data source URL. After upgrading, data sources that point to custom or non-default endpoints are blocked unless you allow those endpoints or disable enforcement. Refer to [Allow user-specified trusted endpoints](#allow-user-specified-trusted-endpoints) to keep using custom endpoints.
+Trusted endpoint enforcement is _enabled by default_. Earlier versions didn't verify the data source URL. After upgrading, data sources that point to custom or non-default endpoints are blocked unless you allow those endpoints or disable enforcement. Refer to [Allow user-specified trusted endpoints](#allow-user-specified-trusted-endpoints) to keep using custom endpoints.
 {{< /admonition >}}
 
 To disable enforcement, set `enforce_trusted_endpoints` to `false` in the `[plugin.grafana-azureprometheus-datasource]` section of your Grafana configuration file:
