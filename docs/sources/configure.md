@@ -218,7 +218,7 @@ enforce_trusted_endpoints = false
 
 ### Allow user-specified trusted endpoints
 
-When an Azure Monitor workspace is behind a proxy or load balancer, you might need to specify a trusted endpoint that isn't in the default allow list.
+When an Azure Monitor workspace is behind a proxy or load balancer, you might need to specify a trusted endpoint that isn't in the default allowlist.
 
 To enable this, set `allow_user_trusted_endpoints` to `true` and specify the required endpoints as a comma-separated list with the `user_trusted_endpoints` key in the `[plugin.grafana-azureprometheus-datasource]` section:
 
