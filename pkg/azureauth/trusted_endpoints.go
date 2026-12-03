@@ -84,7 +84,7 @@ func envBoolOrDefault(key string, defaultValue bool) (bool, error) {
 
 	value, err := strconv.ParseBool(strValue)
 	if err != nil {
-		return false, fmt.Errorf("environment variable '%s' has invalid bool value '%s'", key, strValue)
+		return false, fmt.Errorf("environment variable '%s' has invalid bool value '%s': %w", key, strValue, err)
 	}
 
 	return value, nil
