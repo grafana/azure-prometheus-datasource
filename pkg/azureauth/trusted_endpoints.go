@@ -29,19 +29,40 @@ const (
 // user_trusted_endpoints are added only when both enforce_trusted_endpoints and
 // allow_user_trusted_endpoints are true.
 func getTrustedEndpoints(ctx context.Context, prometheusResourceId string) ([]string, error) {
-	enforce := !featureflags.IsEnabled(ctx, featureflags.DisableTrustedEndpoints, false)
-
-	if _, ok := os.LookupEnv(enforceTrustedEndpointsEnv); ok {
-		var err error
-		if enforce, err = envBoolOrDefault(enforceTrustedEndpointsEnv, true); err != nil {
-			return nil, err
-		}
+	override, err := enforceOverride()
+	if err != nil {
+		return nil, err
 	}
-
-	if !enforce {
+	if !enforcementEnabled(ctx, override) {
 		return nil, nil
 	}
+	return enforcedEndpoints(prometheusResourceId)
+}
 
+// enforceOverride returns the explicitly set enforce_trusted_endpoints, or nil when it isn't set.
+func enforceOverride() (*bool, error) {
+	if _, ok := os.LookupEnv(enforceTrustedEndpointsEnv); ok {
+		enforce, err := envBoolOrDefault(enforceTrustedEndpointsEnv, true)
+		if err != nil {
+			return nil, err
+		}
+		return &enforce, nil
+	}
+	return nil, nil
+}
+
+// enforcementEnabled reports whether trusted endpoints are enforced for the request of ctx. The
+// OpenFeature flag is evaluated on every call, so a change applies without rebuilding the data
+// source instance.
+func enforcementEnabled(ctx context.Context, override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	return !featureflags.IsEnabled(ctx, featureflags.DisableTrustedEndpoints, false)
+}
+
+// enforcedEndpoints returns the endpoints to allow when enforcement is on.
+func enforcedEndpoints(prometheusResourceId string) ([]string, error) {
 	endpoint, err := trustedEndpointFromResourceId(prometheusResourceId)
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ package azureauth
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 
@@ -38,23 +39,56 @@ func ConfigureAzureAuthentication(ctx context.Context, settings backend.DataSour
 			return err
 		}
 
-		endpoints, err := getTrustedEndpoints(ctx, resourceId)
+		override, err := enforceOverride()
+		if err != nil {
+			return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
+		}
+		endpoints, err := enforcedEndpoints(resourceId)
 		if err != nil {
 			return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
 		}
 
-		authOpts := azhttpclient.NewAuthOptions(azureSettings)
-		authOpts.AllowUserIdentity()
-		authOpts.Scopes(scopes)
-		if endpoints != nil {
-			if err = authOpts.AllowedEndpoints(endpoints); err != nil {
-				return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
-			}
+		// Build one middleware that enforces the allowlist and one that doesn't. The effective middleware is selected
+		// per request.
+		enforced, err := newAzureMiddleware(azureSettings, credentials, scopes, endpoints)
+		if err != nil {
+			return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
 		}
-		azhttpclient.AddAzureAuthentication(clientOpts, authOpts, credentials)
+		open, err := newAzureMiddleware(azureSettings, credentials, scopes, nil)
+		if err != nil {
+			return err
+		}
+		clientOpts.Middlewares = append(clientOpts.Middlewares, perRequestEnforcement(enforced, open, override))
 	}
 
 	return nil
+}
+
+func newAzureMiddleware(azureSettings *azsettings.AzureSettings, credentials azcredentials.AzureCredentials, scopes, endpoints []string) (sdkhttpclient.Middleware, error) {
+	authOpts := azhttpclient.NewAuthOptions(azureSettings)
+	authOpts.AllowUserIdentity()
+	authOpts.Scopes(scopes)
+	if endpoints != nil {
+		if err := authOpts.AllowedEndpoints(endpoints); err != nil {
+			return nil, err
+		}
+	}
+	return azhttpclient.AzureMiddleware(authOpts, credentials), nil
+}
+
+// perRequestEnforcement sends each request through the middleware that enforces trusted endpoints
+// or the one that doesn't, depending on enforcementEnabled for the request context.
+func perRequestEnforcement(enforced, open sdkhttpclient.Middleware, override *bool) sdkhttpclient.Middleware {
+	return sdkhttpclient.NamedMiddlewareFunc("AzureAuthentication", func(opts sdkhttpclient.Options, next http.RoundTripper) http.RoundTripper {
+		enforcedRT := enforced.CreateMiddleware(opts, next)
+		openRT := open.CreateMiddleware(opts, next)
+		return sdkhttpclient.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if enforcementEnabled(req.Context(), override) {
+				return enforcedRT.RoundTrip(req)
+			}
+			return openRT.RoundTrip(req)
+		})
+	})
 }
 
 func getPrometheusResourceId(settings *azsettings.AzureSettings, credentials azcredentials.AzureCredentials) (string, error) {

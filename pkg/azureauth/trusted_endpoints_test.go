@@ -194,7 +194,7 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 
 	sendTo := func(t *testing.T, ctx context.Context, url string) error {
 		opts := &sdkhttpclient.Options{CustomOptions: map[string]any{}}
-		err := ConfigureAzureAuthentication(ctx, settings, azureSettings, opts, log.NewNullLogger())
+		err := ConfigureAzureAuthentication(context.Background(), settings, azureSettings, opts, log.NewNullLogger())
 		require.NoError(t, err)
 
 		// This middleware guards against forwarding a request to a host other than the local target server.
@@ -212,7 +212,7 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 		client, err := sdkhttpclient.New(*opts)
 		require.NoError(t, err)
 
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		require.NoError(t, err)
 
 		resp, err := client.Do(req)
@@ -306,6 +306,33 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 		reset()
 
 		err := send(t, withDisableTrustedEndpointsFlag(t, true))
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "is not allowed by the datasource")
+	})
+
+	t.Run("should pick up a feature flag change without rebuilding the client", func(t *testing.T) {
+		reset()
+		opts := &sdkhttpclient.Options{CustomOptions: map[string]any{}}
+		require.NoError(t, ConfigureAzureAuthentication(context.Background(), settings, azureSettings, opts, log.NewNullLogger()))
+		client, err := sdkhttpclient.New(*opts)
+		require.NoError(t, err)
+
+		do := func(ctx context.Context) error {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.URL+"/api/v1/query", nil)
+			require.NoError(t, err)
+			resp, err := client.Do(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			return err
+		}
+
+		err = do(withDisableTrustedEndpointsFlag(t, false))
+		require.ErrorContains(t, err, "is not allowed by the datasource")
+
+		// The request has no signed-in user, so getting the token fails. It must fail after the
+		// endpoint check, not because of it.
+		err = do(withDisableTrustedEndpointsFlag(t, true))
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "is not allowed by the datasource")
 	})
