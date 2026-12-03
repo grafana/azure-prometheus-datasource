@@ -3,8 +3,10 @@ package azureauth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -173,6 +175,9 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 	}))
 	defer target.Close()
 
+	// externalRequests counts requests that would have been sent to a host other than the local target server.
+	var externalRequests atomic.Int32
+
 	azureSettings := &azsettings.AzureSettings{
 		AzureAuthEnabled:    true,
 		UserIdentityEnabled: true,
@@ -187,15 +192,27 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 		JSONData: []byte(`{ "azureCredentials": { "authType": "currentuser" } }`),
 	}
 
-	send := func(t *testing.T, ctx context.Context) error {
+	sendTo := func(t *testing.T, ctx context.Context, url string) error {
 		opts := &sdkhttpclient.Options{CustomOptions: map[string]any{}}
 		err := ConfigureAzureAuthentication(ctx, settings, azureSettings, opts, log.NewNullLogger())
 		require.NoError(t, err)
 
+		// This middleware guards against forwarding a request to a host other than the local target server.
+		opts.Middlewares = append(opts.Middlewares, sdkhttpclient.NamedMiddlewareFunc("test-network-guard",
+			func(_ sdkhttpclient.Options, next http.RoundTripper) http.RoundTripper {
+				return sdkhttpclient.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Host != strings.TrimPrefix(target.URL, "http://") {
+						externalRequests.Add(1)
+						return nil, fmt.Errorf("test blocked a request to external host %q", req.URL.Host)
+					}
+					return next.RoundTrip(req)
+				})
+			}))
+
 		client, err := sdkhttpclient.New(*opts)
 		require.NoError(t, err)
 
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target.URL+"/api/v1/query", nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 		require.NoError(t, err)
 
 		resp, err := client.Do(req)
@@ -205,7 +222,12 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 		return err
 	}
 
+	send := func(t *testing.T, ctx context.Context) error {
+		return sendTo(t, ctx, target.URL+"/api/v1/query")
+	}
+
 	reset := func() {
+		externalRequests.Store(0)
 		tokenRequests.Store(0)
 		targetRequests.Store(0)
 	}
@@ -232,6 +254,34 @@ func TestConfigureAzureAuthenticationTrustedEndpoints(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "is not allowed by the datasource")
 		assert.Zero(t, targetRequests.Load(), "the endpoint should not be called without a token")
+	})
+
+	t.Run("should only allow workspace URLs", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			url     string
+			allowed bool
+		}{
+			{name: "workspace URL", url: "https://ws-1.eastus.prometheus.monitor.azure.com/api/v1/query", allowed: true},
+			{name: "non-workspace URL", url: "https://prometheus.monitor.azure.com.example.com", allowed: false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				reset()
+				t.Setenv(enforceTrustedEndpointsEnv, "true")
+
+				// The request has no signed-in user, so an allowed URL fails at getting the token,
+				// after the endpoint check and before any network call.
+				err := sendTo(t, context.Background(), tt.url)
+				require.Error(t, err)
+				require.Zero(t, externalRequests.Load(), "the request must not leave the test")
+				if tt.allowed {
+					assert.NotContains(t, err.Error(), "is not allowed by the datasource")
+				} else {
+					assert.Contains(t, err.Error(), "is not allowed by the datasource")
+				}
+			})
+		}
 	})
 
 	t.Run("should not check the endpoint when enforcement is off", func(t *testing.T) {
