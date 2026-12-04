@@ -36,6 +36,20 @@ func TestConfigureAzureAuthentication(t *testing.T) {
 		assert.Len(t, opts.Middlewares, 1)
 	})
 
+	t.Run("should ignore invalid user trusted endpoints settings when enforcement is explicitly disabled", func(t *testing.T) {
+		t.Setenv("GF_PLUGIN_ENFORCE_TRUSTED_ENDPOINTS", "false")
+		t.Setenv("GF_PLUGIN_ALLOW_USER_TRUSTED_ENDPOINTS", "not-a-bool")
+
+		settings := backend.DataSourceInstanceSettings{
+			JSONData: []byte(`{"azureCredentials": {"authType": "msi"}}`),
+		}
+		opts := &sdkhttpclient.Options{CustomOptions: map[string]any{}}
+
+		err := ConfigureAzureAuthentication(context.Background(), settings, azureSettings, opts, testLogger)
+		require.NoError(t, err)
+		assert.Len(t, opts.Middlewares, 1)
+	})
+
 	t.Run("should not set Azure middleware when JsonData doesn't contain valid credentials", func(t *testing.T) {
 		settings := backend.DataSourceInstanceSettings{
 			JSONData: []byte(`{ "httpMethod": "POST" }`),

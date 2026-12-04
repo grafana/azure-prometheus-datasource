@@ -43,6 +43,19 @@ func ConfigureAzureAuthentication(ctx context.Context, settings backend.DataSour
 		if err != nil {
 			return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
 		}
+
+		open, err := newAzureMiddleware(azureSettings, credentials, scopes, nil)
+		if err != nil {
+			return err
+		}
+
+		// An explicit enforce_trusted_endpoints=false disables enforcement regardless of the feature flag, so the
+		// endpoint settings aren't parsed.
+		if override != nil && !*override {
+			clientOpts.Middlewares = append(clientOpts.Middlewares, open)
+			return nil
+		}
+
 		endpoints, err := enforcedEndpoints(resourceId)
 		if err != nil {
 			return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
@@ -53,10 +66,6 @@ func ConfigureAzureAuthentication(ctx context.Context, settings backend.DataSour
 		enforced, err := newAzureMiddleware(azureSettings, credentials, scopes, endpoints)
 		if err != nil {
 			return fmt.Errorf("invalid trusted endpoints configuration: %w", err)
-		}
-		open, err := newAzureMiddleware(azureSettings, credentials, scopes, nil)
-		if err != nil {
-			return err
 		}
 		clientOpts.Middlewares = append(clientOpts.Middlewares, perRequestEnforcement(enforced, open, override))
 	}
